@@ -3,13 +3,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.data.west_godavari import (
-    ANDHRA_PRADESH_DISTRICTS,
     DISTRICT_NAME,
     MUNICIPALITIES,
     NAGAR_PANCHAYATS,
     PWBD_CATEGORIES,
     STATE_NAME,
-    SUPPORTED_STATES,
 )
 from app.database.session import get_db
 from app.models import AuthorizedHospital, WestGodavariLocation
@@ -17,83 +15,75 @@ from app.models import AuthorizedHospital, WestGodavariLocation
 router = APIRouter(prefix="/api/locations", tags=["West Godavari Reference Data"])
 
 
+def _assert_fixed_scope(state: Optional[str], district: Optional[str]) -> None:
+    if state and state.strip().lower() != STATE_NAME.lower():
+        raise HTTPException(
+            status_code=400,
+            detail=f"NyayaSetu is scoped exclusively to {STATE_NAME} — {DISTRICT_NAME} District.",
+        )
+    if district and district.strip().lower() != DISTRICT_NAME.lower():
+        raise HTTPException(
+            status_code=400,
+            detail=f"NyayaSetu is scoped exclusively to {DISTRICT_NAME} District, {STATE_NAME}.",
+        )
+
+
 @router.get("/states")
 def get_states(db: Session = Depends(get_db)):
     wg_count = db.query(WestGodavariLocation).count()
     return {
+        "fixed_scope": True,
         "states": [
             {
-                "code": s["code"],
-                "name": s["name"],
-                "districts_count": len(ANDHRA_PRADESH_DISTRICTS) if s["name"] == STATE_NAME else 0,
-                "mandals_loaded_districts": [DISTRICT_NAME] if (s["name"] == STATE_NAME and wg_count > 0) else [],
+                "code": "AP",
+                "name": STATE_NAME,
+                "fixed": True,
+                "districts_count": 1,
+                "mandals_loaded_districts": [DISTRICT_NAME] if wg_count > 0 else [],
             }
-            for s in SUPPORTED_STATES
         ],
     }
 
 
 @router.get("/districts")
 def get_districts(
-    state: str = Query(STATE_NAME, min_length=2),
+    state: Optional[str] = Query(STATE_NAME),
     db: Session = Depends(get_db),
 ):
-    state_clean = state.strip()
-    valid_state = next((s["name"] for s in SUPPORTED_STATES if s["name"].lower() == state_clean.lower()), None)
-    if not valid_state:
-        raise HTTPException(status_code=404, detail=f"District data is not available for state '{state_clean}'.")
-
+    _assert_fixed_scope(state, None)
     wg_count = db.query(WestGodavariLocation).count()
     return {
-        "state": valid_state,
-        "total_districts": len(ANDHRA_PRADESH_DISTRICTS),
+        "fixed_scope": True,
+        "state": STATE_NAME,
+        "total_districts": 1,
         "districts": [
             {
-                "name": d,
-                "state": valid_state,
-                "mandals_available": (d == DISTRICT_NAME and wg_count > 0),
-                "mandals_count": wg_count if d == DISTRICT_NAME else 0,
+                "name": DISTRICT_NAME,
+                "state": STATE_NAME,
+                "fixed": True,
+                "mandals_available": wg_count > 0,
+                "mandals_count": wg_count,
             }
-            for d in ANDHRA_PRADESH_DISTRICTS
         ],
-        "source_note": "Official 26 Andhra Pradesh districts (post-April 2022 reorganization). Mandal and village records are currently loaded for West Godavari only.",
+        "source_note": "Fixed geographical scope: Andhra Pradesh — West Godavari District.",
     }
 
 
 @router.get("/mandals")
 def get_mandals(
-    state: str = Query(STATE_NAME, min_length=2),
-    district: str = Query(..., min_length=2),
+    state: Optional[str] = Query(STATE_NAME),
+    district: Optional[str] = Query(DISTRICT_NAME),
     db: Session = Depends(get_db),
 ):
-    state_clean = state.strip()
-    dist_clean = district.strip()
-    valid_state = next((s["name"] for s in SUPPORTED_STATES if s["name"].lower() == state_clean.lower()), None)
-    if not valid_state:
-        raise HTTPException(status_code=404, detail=f"State '{state_clean}' is not supported.")
-
-    valid_dist = next((d for d in ANDHRA_PRADESH_DISTRICTS if d.lower() == dist_clean.lower()), None)
-    if not valid_dist:
-        raise HTTPException(status_code=404, detail=f"District '{dist_clean}' does not belong to {valid_state}.")
-
-    if valid_dist != DISTRICT_NAME:
-        return {
-            "state": valid_state,
-            "district": valid_dist,
-            "mandals_available": False,
-            "total_mandals": 0,
-            "mandals": [],
-            "message": f"Mandal and village datasets for {valid_dist} District are not yet loaded in the database. Currently available: West Godavari District.",
-        }
-
+    _assert_fixed_scope(state, district)
     rows = (
         db.query(WestGodavariLocation)
         .order_by(WestGodavariLocation.revenue_division, WestGodavariLocation.mandal)
         .all()
     )
     return {
-        "state": valid_state,
-        "district": valid_dist,
+        "state": STATE_NAME,
+        "district": DISTRICT_NAME,
         "mandals_available": len(rows) > 0,
         "total_mandals": len(rows),
         "mandals": [
@@ -113,44 +103,24 @@ def get_mandals(
 
 @router.get("/villages")
 def get_villages(
-    state: str = Query(STATE_NAME, min_length=2),
-    district: str = Query(DISTRICT_NAME, min_length=2),
     mandal: str = Query(..., min_length=2),
+    state: Optional[str] = Query(STATE_NAME),
+    district: Optional[str] = Query(DISTRICT_NAME),
     db: Session = Depends(get_db),
 ):
-    state_clean = state.strip()
-    dist_clean = district.strip()
+    _assert_fixed_scope(state, district)
     mandal_clean = mandal.strip()
-
-    valid_state = next((s["name"] for s in SUPPORTED_STATES if s["name"].lower() == state_clean.lower()), None)
-    if not valid_state:
-        raise HTTPException(status_code=404, detail=f"State '{state_clean}' is not supported.")
-
-    valid_dist = next((d for d in ANDHRA_PRADESH_DISTRICTS if d.lower() == dist_clean.lower()), None)
-    if not valid_dist:
-        raise HTTPException(status_code=404, detail=f"District '{dist_clean}' does not belong to {valid_state}.")
-
-    if valid_dist != DISTRICT_NAME:
-        return {
-            "state": valid_state,
-            "district": valid_dist,
-            "mandal": mandal_clean,
-            "pincode": None,
-            "villages": [],
-            "message": f"Village data for {valid_dist} District is not yet loaded in the database.",
-        }
-
     row = (
         db.query(WestGodavariLocation)
         .filter(WestGodavariLocation.mandal.ilike(mandal_clean))
         .first()
     )
     if not row:
-        raise HTTPException(status_code=404, detail=f"Mandal '{mandal_clean}' was not found in {valid_dist} District.")
+        raise HTTPException(status_code=404, detail=f"Mandal '{mandal_clean}' was not found in {DISTRICT_NAME} District.")
 
     return {
-        "state": valid_state,
-        "district": valid_dist,
+        "state": STATE_NAME,
+        "district": DISTRICT_NAME,
         "mandal_id": row.id,
         "mandal": row.mandal,
         "revenue_division": row.revenue_division,

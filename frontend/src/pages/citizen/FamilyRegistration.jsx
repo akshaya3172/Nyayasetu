@@ -689,7 +689,7 @@ export function FamilyRegistration() {
                   </select>
                 </div>
                 <div><label className="label-text" htmlFor="s1-muni">Municipality / Nagar Panchayat</label><input id="s1-muni" className="input-field bg-slate-50" placeholder="Rural / Gram Panchayat" value={form.municipality} onChange={(e) => setForm({ ...form, municipality: e.target.value })} /></div>
-                <div><label className="label-text" htmlFor="s1-pin">PIN Code</label><input id="s1-pin" className="input-field" value={form.pincode} onChange={(e) => setForm({ ...form, pincode: e.target.value })} /></div>
+                <div><label className="label-text" htmlFor="s1-pin">PIN Code</label><input id="s1-pin" maxLength={6} inputMode="numeric" pattern="[1-9][0-9]{5}" title="Enter a valid 6-digit Indian PIN code" className="input-field" value={form.pincode} onChange={(e) => setForm({ ...form, pincode: e.target.value.replace(/\D/g, '').slice(0, 6) })} /></div>
                 <div className="sm:col-span-2 lg:col-span-3"><label className="label-text" htmlFor="s1-addr">Complete Residential Address</label><textarea id="s1-addr" rows={2} className="input-field" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} /></div>
               </div>
             </div>

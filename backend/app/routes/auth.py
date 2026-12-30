@@ -13,7 +13,7 @@ from app.core.security import (
     hash_reset_token,
     verify_password,
 )
-from app.data.west_godavari import ANDHRA_PRADESH_DISTRICTS, DISTRICT_NAME, STATE_NAME, SUPPORTED_STATES
+from app.data.west_godavari import DISTRICT_NAME, STATE_NAME
 from app.database.session import get_db
 from app.models import CitizenProfile, GovernmentEmployee, User, WestGodavariLocation
 from app.schemas.schemas import (
@@ -120,33 +120,33 @@ def register_citizen(payload: CitizenRegisterRequest, db: Session = Depends(get_
             detail="An account with this mobile number is already registered.",
         )
 
-    # Validate cascading location selection against real reference data
+    # Enforce fixed scope: Andhra Pradesh -> West Godavari -> Mandal -> Village/Town -> PIN Code
     state_val = (payload.state or STATE_NAME).strip()
-    valid_state = next((s["name"] for s in SUPPORTED_STATES if s["name"].lower() == state_val.lower()), None)
-    if not valid_state:
+    if state_val.lower() != STATE_NAME.lower():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Selected state '{state_val}' is not supported.",
+            detail=f"NyayaSetu registration is restricted to {STATE_NAME}.",
         )
 
     district_val = (payload.district or DISTRICT_NAME).strip()
-    valid_dist = next((d for d in ANDHRA_PRADESH_DISTRICTS if d.lower() == district_val.lower()), None)
-    if not valid_dist:
+    if district_val.lower() != DISTRICT_NAME.lower():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Selected district '{district_val}' does not belong to {valid_state}.",
+            detail=f"NyayaSetu registration is restricted to {DISTRICT_NAME} District, {STATE_NAME}.",
         )
 
+    valid_state = STATE_NAME
+    valid_dist = DISTRICT_NAME
     mandal_val = payload.mandal.strip() if payload.mandal and payload.mandal.strip() else None
     village_val = payload.village_or_town.strip() if payload.village_or_town and payload.village_or_town.strip() else None
     pincode_val = payload.pincode.strip() if payload.pincode and payload.pincode.strip() else None
 
-    if valid_dist == DISTRICT_NAME and mandal_val:
+    if mandal_val:
         loc_row = db.query(WestGodavariLocation).filter(WestGodavariLocation.mandal.ilike(mandal_val)).first()
         if not loc_row:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Selected mandal '{mandal_val}' is not valid for {valid_dist} District.",
+                detail=f"Selected mandal '{mandal_val}' is not valid for {DISTRICT_NAME} District.",
             )
         mandal_val = loc_row.mandal
         if village_val:
@@ -159,10 +159,16 @@ def register_citizen(payload: CitizenRegisterRequest, db: Session = Depends(get_
             village_val = matched_village
         if not pincode_val and loc_row.pincode:
             pincode_val = loc_row.pincode
-    elif valid_dist != DISTRICT_NAME and (mandal_val or village_val):
+    elif village_val:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Mandal/village datasets for {valid_dist} District are not yet loaded. Please select West Godavari District.",
+            detail="Please select a West Godavari mandal before selecting a village/town.",
+        )
+
+    if pincode_val and not re.fullmatch(r"[1-9][0-9]{5}", pincode_val):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="PIN code must be a valid 6-digit Indian PIN code.",
         )
 
     try:

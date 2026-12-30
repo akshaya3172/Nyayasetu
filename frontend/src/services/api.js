@@ -1,9 +1,9 @@
 import axios from 'axios'
 
-const baseURL = import.meta.env.VITE_API_BASE_URL || '/api'
+export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api'
 
 export const api = axios.create({
-  baseURL,
+  baseURL: API_BASE_URL,
   headers: { 'Content-Type': 'application/json' },
 })
 
@@ -16,7 +16,19 @@ api.interceptors.request.use((config) => {
 })
 
 api.interceptors.response.use(
-  (res) => res,
+  (res) => {
+    const ctype = String(res.headers?.['content-type'] || '').toLowerCase()
+    const isBlob = res.config?.responseType === 'blob'
+    if (!isBlob && typeof res.data === 'string' && (ctype.includes('text/html') || res.data.trimStart().startsWith('<!doctype html') || res.data.trimStart().startsWith('<html'))) {
+      const htmlErr = new Error(
+        'Backend API returned an HTML page instead of JSON. If deployed on Vercel, set VITE_API_BASE_URL in Environment Variables to your live FastAPI backend URL (ending in /api) and redeploy.'
+      )
+      htmlErr.code = 'API_NOT_JSON'
+      htmlErr.response = res
+      return Promise.reject(htmlErr)
+    }
+    return res
+  },
   (err) => {
     if (err.response?.status === 401 && !err.config?.url?.includes('/login')) {
       localStorage.removeItem('nyayasetu_token')

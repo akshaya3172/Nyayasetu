@@ -9,7 +9,14 @@ import { LanguageToggle } from '../components/PublicHeader'
 import { PrivacyNotice } from '../components/PrivacyNotice'
 import { useLanguage } from '../context/LanguageContext'
 
+const FIXED_STATE = 'Andhra Pradesh'
+const FIXED_DISTRICT = 'West Godavari'
+const PINCODE_REGEX = /^[1-9][0-9]{5}$/
+
 function formatApiError(err, fallback) {
+  if (err?.code === 'API_NOT_JSON') {
+    return err.message
+  }
   if (!err?.response) {
     return 'Unable to reach the NyayaSetu backend server. Please ensure the FastAPI backend is running and try again.'
   }
@@ -28,7 +35,7 @@ function formatApiError(err, fallback) {
       .join(' • ')
   }
   if (status === 404 || status === 405) {
-    return `API endpoint unavailable (HTTP ${status}). If deployed on Vercel, configure VITE_API_BASE_URL to point to your live FastAPI backend.`
+    return `API endpoint unavailable (HTTP ${status}). If deployed on Vercel, configure VITE_API_BASE_URL to point to your live FastAPI backend (ending in /api) and redeploy.`
   }
   return `${fallback} (HTTP ${status})`
 }
@@ -38,18 +45,11 @@ export function CitizenRegister() {
   const { t } = useLanguage()
   const navigate = useNavigate()
 
-  const [states, setStates] = useState([])
-  const [districts, setDistricts] = useState([])
   const [mandals, setMandals] = useState([])
   const [villages, setVillages] = useState([])
-
-  const [loadingStates, setLoadingStates] = useState(true)
-  const [loadingDistricts, setLoadingDistricts] = useState(false)
-  const [loadingMandals, setLoadingMandals] = useState(false)
+  const [loadingMandals, setLoadingMandals] = useState(true)
   const [loadingVillages, setLoadingVillages] = useState(false)
-
   const [locationError, setLocationError] = useState('')
-  const [mandalNotice, setMandalNotice] = useState('')
 
   const [form, setForm] = useState({
     full_name: '',
@@ -57,8 +57,8 @@ export function CitizenRegister() {
     date_of_birth: '',
     phone: '',
     address: '',
-    state: 'Andhra Pradesh',
-    district: 'West Godavari',
+    state: FIXED_STATE,
+    district: FIXED_DISTRICT,
     mandal: '',
     village_or_town: '',
     pincode: '',
@@ -67,8 +67,8 @@ export function CitizenRegister() {
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
-  const loadVillages = useCallback(async (stateName, districtName, mandalName) => {
-    if (!stateName || !districtName || !mandalName) {
+  const loadVillages = useCallback(async (mandalName) => {
+    if (!mandalName) {
       setVillages([])
       return
     }
@@ -76,15 +76,19 @@ export function CitizenRegister() {
     setLocationError('')
     try {
       const res = await api.get('/locations/villages', {
-        params: { state: stateName, district: districtName, mandal: mandalName },
+        params: {
+          state: FIXED_STATE,
+          district: FIXED_DISTRICT,
+          mandal: mandalName,
+        },
       })
       const list = Array.isArray(res.data?.villages) ? res.data.villages : []
       const pin = res.data?.pincode || ''
       setVillages(list)
       setForm((f) => ({
         ...f,
-        village_or_town: list[0] || '',
-        pincode: pin || f.pincode,
+        village_or_town: '',
+        pincode: pin || '',
       }))
     } catch (err) {
       setVillages([])
@@ -95,175 +99,85 @@ export function CitizenRegister() {
     }
   }, [])
 
-  const loadMandals = useCallback(async (stateName, districtName) => {
-    if (!stateName || !districtName) {
-      setMandals([])
-      setVillages([])
-      setMandalNotice('')
-      return
-    }
+  const loadMandals = useCallback(async () => {
     setLoadingMandals(true)
     setLocationError('')
-    setMandalNotice('')
     try {
-      const res = await api.get('/locations/mandals', {
-        params: { state: stateName, district: districtName },
-      })
+      const res = await api.get('/locations/west-godavari')
       const list = Array.isArray(res.data?.mandals) ? res.data.mandals : []
-      setMandals(list)
       if (list.length === 0) {
+        setMandals([])
         setVillages([])
         setForm((f) => ({ ...f, mandal: '', village_or_town: '', pincode: '' }))
-        setMandalNotice(res.data?.message || `No mandal data is currently available for ${districtName} District.`)
+        setLocationError('No West Godavari mandals were returned by the backend server.')
         return
       }
-      const firstMandal = list[0]
+      setMandals(list)
+      setVillages([])
       setForm((f) => ({
         ...f,
-        mandal: firstMandal.mandal,
-        village_or_town: '',
-        pincode: firstMandal.pincode || '',
-      }))
-      await loadVillages(stateName, districtName, firstMandal.mandal)
-    } catch (err) {
-      setMandals([])
-      setVillages([])
-      setForm((f) => ({ ...f, mandal: '', village_or_town: '', pincode: '' }))
-      setLocationError(formatApiError(err, 'Could not load mandals for the selected district.'))
-    } finally {
-      setLoadingMandals(false)
-    }
-  }, [loadVillages])
-
-  const loadDistricts = useCallback(async (stateName, preferredDistrict = '') => {
-    if (!stateName) {
-      setDistricts([])
-      setMandals([])
-      setVillages([])
-      setMandalNotice('')
-      return
-    }
-    setLoadingDistricts(true)
-    setLocationError('')
-    setMandalNotice('')
-    try {
-      const res = await api.get('/locations/districts', {
-        params: { state: stateName },
-      })
-      const list = Array.isArray(res.data?.districts) ? res.data.districts : []
-      setDistricts(list)
-      const chosen =
-        (preferredDistrict && list.find((d) => d.name === preferredDistrict)?.name)
-        || list.find((d) => d.mandals_available)?.name
-        || list[0]?.name
-        || ''
-      setForm((f) => ({
-        ...f,
-        district: chosen,
+        state: FIXED_STATE,
+        district: FIXED_DISTRICT,
         mandal: '',
         village_or_town: '',
         pincode: '',
       }))
-      if (chosen) {
-        await loadMandals(stateName, chosen)
-      }
     } catch (err) {
-      setDistricts([])
       setMandals([])
       setVillages([])
-      setForm((f) => ({ ...f, district: '', mandal: '', village_or_town: '', pincode: '' }))
-      setLocationError(formatApiError(err, 'Could not load districts for the selected state.'))
+      setForm((f) => ({ ...f, mandal: '', village_or_town: '', pincode: '' }))
+      setLocationError(formatApiError(err, 'Could not load West Godavari mandals from the backend server.'))
     } finally {
-      setLoadingDistricts(false)
+      setLoadingMandals(false)
     }
-  }, [loadMandals])
-
-  const loadStates = useCallback(async () => {
-    setLoadingStates(true)
-    setLocationError('')
-    try {
-      const res = await api.get('/locations/states')
-      const list = Array.isArray(res.data?.states) ? res.data.states : []
-      setStates(list)
-      const defaultState =
-        list.find((s) => s.name === 'Andhra Pradesh')?.name || list[0]?.name || ''
-      setForm((f) => ({ ...f, state: defaultState }))
-      if (defaultState) {
-        await loadDistricts(defaultState, 'West Godavari')
-      }
-    } catch (err) {
-      setStates([])
-      setDistricts([])
-      setMandals([])
-      setVillages([])
-      setLocationError(formatApiError(err, 'Could not load location data from the backend server.'))
-    } finally {
-      setLoadingStates(false)
-    }
-  }, [loadDistricts])
+  }, [])
 
   useEffect(() => {
-    loadStates()
-  }, [loadStates])
-
-  const handleStateChange = async (stateName) => {
-    setError('')
-    setDistricts([])
-    setMandals([])
-    setVillages([])
-    setMandalNotice('')
-    setForm((f) => ({
-      ...f,
-      state: stateName,
-      district: '',
-      mandal: '',
-      village_or_town: '',
-      pincode: '',
-    }))
-    await loadDistricts(stateName)
-  }
-
-  const handleDistrictChange = async (districtName) => {
-    setError('')
-    setMandals([])
-    setVillages([])
-    setMandalNotice('')
-    setForm((f) => ({
-      ...f,
-      district: districtName,
-      mandal: '',
-      village_or_town: '',
-      pincode: '',
-    }))
-    await loadMandals(form.state, districtName)
-  }
+    loadMandals()
+  }, [loadMandals])
 
   const handleMandalChange = async (mandalName) => {
     setError('')
-    const found = mandals.find((m) => m.mandal === mandalName)
     setVillages([])
+    const found = mandals.find((m) => m.mandal === mandalName)
     setForm((f) => ({
       ...f,
+      state: FIXED_STATE,
+      district: FIXED_DISTRICT,
       mandal: mandalName,
       village_or_town: '',
       pincode: found?.pincode || '',
     }))
-    await loadVillages(form.state, form.district, mandalName)
+    if (mandalName) {
+      await loadVillages(mandalName)
+    }
+  }
+
+  const handleVillageChange = (villageName) => {
+    setError('')
+    const foundMandal = mandals.find((m) => m.mandal === form.mandal)
+    setForm((f) => ({
+      ...f,
+      village_or_town: villageName,
+      pincode: foundMandal?.pincode || f.pincode,
+    }))
   }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
     setError('')
-    if (!form.state || !form.district) {
-      setError('Please select a valid State and District.')
+
+    if (!form.mandal || !mandals.some((m) => m.mandal === form.mandal)) {
+      setError('Please select a valid West Godavari mandal.')
       return
     }
-    if (mandals.length === 0 || !form.mandal) {
-      setError(mandalNotice || 'Please select a valid Mandal before registering.')
+    if (!form.village_or_town || !villages.includes(form.village_or_town)) {
+      setError('Please select a valid Village / Town for the chosen mandal.')
       return
     }
-    if (villages.length === 0 || !form.village_or_town) {
-      setError('Please select a valid Village / Town before registering.')
+    const cleanPin = (form.pincode || '').trim()
+    if (!PINCODE_REGEX.test(cleanPin)) {
+      setError('Please enter a valid 6-digit Indian PIN code.')
       return
     }
 
@@ -271,6 +185,9 @@ export function CitizenRegister() {
     try {
       const res = await api.post('/auth/citizen/register', {
         ...form,
+        state: FIXED_STATE,
+        district: FIXED_DISTRICT,
+        pincode: cleanPin,
         date_of_birth: form.date_of_birth || null,
       })
       saveSession(res.data.access_token, res.data.user)
@@ -307,16 +224,13 @@ export function CitizenRegister() {
                 <span>{locationError}</span>
                 <button
                   type="button"
-                  onClick={loadStates}
+                  onClick={loadMandals}
                   className="inline-flex items-center gap-1 rounded border border-rose-300 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
                 >
                   <RefreshCw className="h-3 w-3" /> Retry
                 </button>
               </div>
             </Alert>
-          )}
-          {mandalNotice && !locationError && (
-            <Alert type="warning" className="mb-4">{mandalNotice}</Alert>
           )}
 
           <form onSubmit={handleSubmit} className="grid sm:grid-cols-2 gap-4">
@@ -338,77 +252,45 @@ export function CitizenRegister() {
             </div>
             <div>
               <label htmlFor="reg-state" className="label-text">State</label>
-              <select
+              <input
                 id="reg-state"
-                required
-                disabled={loadingStates || states.length === 0}
-                className="input-field"
-                value={form.state}
-                onChange={(e) => handleStateChange(e.target.value)}
-              >
-                {loadingStates ? (
-                  <option value="">Loading states...</option>
-                ) : states.length === 0 ? (
-                  <option value="">No states available</option>
-                ) : (
-                  <>
-                    <option value="">Select State</option>
-                    {states.map((s) => (
-                      <option key={s.code || s.name} value={s.name}>{s.name}</option>
-                    ))}
-                  </>
-                )}
-              </select>
+                readOnly
+                aria-readonly="true"
+                className="input-field bg-brand-cream text-brand-ink font-medium cursor-not-allowed"
+                value={FIXED_STATE}
+              />
             </div>
             <div>
               <label htmlFor="reg-dist" className="label-text">District</label>
-              <select
+              <input
                 id="reg-dist"
-                required
-                disabled={loadingDistricts || !form.state || districts.length === 0}
-                className="input-field"
-                value={form.district}
-                onChange={(e) => handleDistrictChange(e.target.value)}
-              >
-                {loadingDistricts ? (
-                  <option value="">Loading districts...</option>
-                ) : !form.state ? (
-                  <option value="">Select State first</option>
-                ) : districts.length === 0 ? (
-                  <option value="">No districts available</option>
-                ) : (
-                  <>
-                    <option value="">Select District</option>
-                    {districts.map((d) => (
-                      <option key={d.name} value={d.name}>
-                        {d.name}{d.mandals_available ? '' : ' (Mandals not yet loaded)'}
-                      </option>
-                    ))}
-                  </>
-                )}
-              </select>
+                readOnly
+                aria-readonly="true"
+                className="input-field bg-brand-cream text-brand-ink font-medium cursor-not-allowed"
+                value={FIXED_DISTRICT}
+              />
             </div>
             <div>
-              <label htmlFor="reg-mandal" className="label-text">Mandal {form.district ? `(${form.district})` : ''}</label>
+              <label htmlFor="reg-mandal" className="label-text">Mandal (West Godavari)</label>
               <select
                 id="reg-mandal"
                 required
-                disabled={loadingMandals || !form.district || mandals.length === 0}
+                disabled={loadingMandals || mandals.length === 0}
                 className="input-field"
                 value={form.mandal}
                 onChange={(e) => handleMandalChange(e.target.value)}
               >
                 {loadingMandals ? (
-                  <option value="">Loading mandals...</option>
-                ) : !form.district ? (
-                  <option value="">Select District first</option>
+                  <option value="">Loading West Godavari mandals...</option>
                 ) : mandals.length === 0 ? (
                   <option value="">No mandals available</option>
                 ) : (
                   <>
                     <option value="">Select Mandal</option>
                     {mandals.map((m) => (
-                      <option key={m.mandal} value={m.mandal}>{m.mandal} ({m.revenue_division} Div.)</option>
+                      <option key={m.mandal} value={m.mandal}>
+                        {m.mandal} ({m.revenue_division} Div.)
+                      </option>
                     ))}
                   </>
                 )}
@@ -422,7 +304,7 @@ export function CitizenRegister() {
                 disabled={loadingVillages || !form.mandal || villages.length === 0}
                 className="input-field"
                 value={form.village_or_town}
-                onChange={(e) => setForm({ ...form, village_or_town: e.target.value })}
+                onChange={(e) => handleVillageChange(e.target.value)}
               >
                 {loadingVillages ? (
                   <option value="">Loading villages / towns...</option>
@@ -442,7 +324,18 @@ export function CitizenRegister() {
             </div>
             <div>
               <label htmlFor="reg-pin" className="label-text">PIN Code</label>
-              <input id="reg-pin" required className="input-field" value={form.pincode} onChange={(e) => setForm({ ...form, pincode: e.target.value })} />
+              <input
+                id="reg-pin"
+                required
+                maxLength={6}
+                inputMode="numeric"
+                pattern="[1-9][0-9]{5}"
+                title="Enter a valid 6-digit Indian PIN code"
+                placeholder="Auto-filled on mandal selection"
+                className="input-field"
+                value={form.pincode}
+                onChange={(e) => setForm({ ...form, pincode: e.target.value.replace(/\D/g, '').slice(0, 6) })}
+              />
             </div>
             <div className="sm:col-span-2">
               <label htmlFor="reg-addr" className="label-text">Complete Residential Address</label>
@@ -455,7 +348,7 @@ export function CitizenRegister() {
             <div className="sm:col-span-2 pt-2">
               <button
                 type="submit"
-                disabled={submitting || loadingStates || loadingDistricts || loadingMandals || loadingVillages}
+                disabled={submitting || loadingMandals || loadingVillages}
                 className="btn-primary w-full"
               >
                 {submitting ? 'Creating Account...' : 'Register & Proceed to 5-Step Family Registration'}
