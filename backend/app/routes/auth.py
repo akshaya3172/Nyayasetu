@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
+import re
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user, require_admin
@@ -11,8 +13,9 @@ from app.core.security import (
     hash_reset_token,
     verify_password,
 )
+from app.data.west_godavari import ANDHRA_PRADESH_DISTRICTS, DISTRICT_NAME, STATE_NAME, SUPPORTED_STATES
 from app.database.session import get_db
-from app.models import CitizenProfile, GovernmentEmployee, User
+from app.models import CitizenProfile, GovernmentEmployee, User, WestGodavariLocation
 from app.schemas.schemas import (
     CitizenLoginRequest,
     CitizenRegisterRequest,
@@ -87,59 +90,133 @@ def _serialize_user(user: User) -> dict:
     return data
 
 
+def _normalize_phone_digits(phone: str) -> str:
+    digits = re.sub(r"\D", "", phone or "")
+    return digits[-10:] if len(digits) >= 10 else digits
+
+
 @router.post("/citizen/register", status_code=status.HTTP_201_CREATED)
 def register_citizen(payload: CitizenRegisterRequest, db: Session = Depends(get_db)):
-    if db.query(User).filter(User.email == payload.email).first():
+    email = payload.email.strip().lower()
+    phone = payload.phone.strip()
+    phone_norm = _normalize_phone_digits(phone)
+
+    if len(phone_norm) < 7:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please enter a valid mobile number.",
+        )
+
+    if db.query(User).filter(func.lower(User.email) == email).first():
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An account with this email already exists.",
         )
 
-    user = User(
-        email=payload.email,
-        password_hash=hash_password(payload.password),
-        role="citizen",
-        is_active=True,
-    )
-    db.add(user)
-    db.flush()
+    existing_phones = db.query(CitizenProfile.phone).all()
+    if any(_normalize_phone_digits(p[0]) == phone_norm for p in existing_phones if p[0]):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this mobile number is already registered.",
+        )
 
-    person_id = _next_person_id(db)
-    profile = CitizenProfile(
-        user_id=user.id,
-        person_id=person_id,
-        full_name=payload.full_name.strip(),
-        date_of_birth=payload.date_of_birth,
-        phone=payload.phone.strip(),
-        address=payload.address.strip(),
-        district=(payload.district or "West Godavari").strip(),
-        state=(payload.state or "Andhra Pradesh").strip(),
-        mandal=payload.mandal.strip() if payload.mandal else None,
-        village_or_town=payload.village_or_town.strip() if payload.village_or_town else None,
-        pincode=payload.pincode.strip() if payload.pincode else None,
-    )
-    db.add(profile)
-    db.flush()
+    # Validate cascading location selection against real reference data
+    state_val = (payload.state or STATE_NAME).strip()
+    valid_state = next((s["name"] for s in SUPPORTED_STATES if s["name"].lower() == state_val.lower()), None)
+    if not valid_state:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Selected state '{state_val}' is not supported.",
+        )
 
-    notify_user(
-        db,
-        user.id,
-        "Welcome to NYAYASETU",
-        f"Your citizen account has been created with unique Person ID {person_id}. "
-        "Next step: register your family profile to receive a transparent NAYANA vulnerability assessment.",
-        category="system",
-        link="/citizen/family",
-    )
-    log_audit(
-        db,
-        action="CITIZEN_REGISTERED",
-        entity_type="citizen_profile",
-        entity_id=person_id,
-        details={"district": profile.district, "state": profile.state},
-        actor=user,
-    )
-    db.commit()
-    db.refresh(user)
+    district_val = (payload.district or DISTRICT_NAME).strip()
+    valid_dist = next((d for d in ANDHRA_PRADESH_DISTRICTS if d.lower() == district_val.lower()), None)
+    if not valid_dist:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Selected district '{district_val}' does not belong to {valid_state}.",
+        )
+
+    mandal_val = payload.mandal.strip() if payload.mandal and payload.mandal.strip() else None
+    village_val = payload.village_or_town.strip() if payload.village_or_town and payload.village_or_town.strip() else None
+    pincode_val = payload.pincode.strip() if payload.pincode and payload.pincode.strip() else None
+
+    if valid_dist == DISTRICT_NAME and mandal_val:
+        loc_row = db.query(WestGodavariLocation).filter(WestGodavariLocation.mandal.ilike(mandal_val)).first()
+        if not loc_row:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Selected mandal '{mandal_val}' is not valid for {valid_dist} District.",
+            )
+        mandal_val = loc_row.mandal
+        if village_val:
+            matched_village = next((v for v in (loc_row.villages or []) if v.lower() == village_val.lower()), None)
+            if not matched_village:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Selected village/town '{village_val}' does not belong to {mandal_val} Mandal.",
+                )
+            village_val = matched_village
+        if not pincode_val and loc_row.pincode:
+            pincode_val = loc_row.pincode
+    elif valid_dist != DISTRICT_NAME and (mandal_val or village_val):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Mandal/village datasets for {valid_dist} District are not yet loaded. Please select West Godavari District.",
+        )
+
+    try:
+        user = User(
+            email=email,
+            password_hash=hash_password(payload.password),
+            role="citizen",
+            is_active=True,
+        )
+        db.add(user)
+        db.flush()
+
+        person_id = _next_person_id(db)
+        profile = CitizenProfile(
+            user_id=user.id,
+            person_id=person_id,
+            full_name=payload.full_name.strip(),
+            date_of_birth=payload.date_of_birth,
+            phone=phone,
+            address=payload.address.strip(),
+            district=valid_dist,
+            state=valid_state,
+            mandal=mandal_val,
+            village_or_town=village_val,
+            pincode=pincode_val,
+        )
+        db.add(profile)
+        db.flush()
+
+        notify_user(
+            db,
+            user.id,
+            "Welcome to NYAYASETU",
+            f"Your citizen account has been created with unique Person ID {person_id}. "
+            "Next step: register your family profile to receive a transparent NAYANA vulnerability assessment.",
+            category="system",
+            link="/citizen/family",
+        )
+        log_audit(
+            db,
+            action="CITIZEN_REGISTERED",
+            entity_type="citizen_profile",
+            entity_id=person_id,
+            details={"district": profile.district, "state": profile.state, "mandal": profile.mandal, "village": profile.village_or_town},
+            actor=user,
+        )
+        db.commit()
+        db.refresh(user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with these registration details already exists.",
+        )
 
     token = create_access_token(
         subject=str(user.id), role="citizen", identifier=person_id, district=profile.district

@@ -11,6 +11,41 @@ Sources:
 STATE_NAME = "Andhra Pradesh"
 DISTRICT_NAME = "West Godavari"
 
+SUPPORTED_STATES: list[dict] = [
+    {"code": "AP", "name": "Andhra Pradesh"},
+]
+
+# Official 26 districts of Andhra Pradesh (post-April 2022 reorganization).
+# Detailed mandal & village datasets are currently loaded in the DB for West Godavari only.
+ANDHRA_PRADESH_DISTRICTS: list[str] = [
+    "Alluri Sitharama Raju",
+    "Anakapalli",
+    "Ananthapuramu",
+    "Annamayya",
+    "Bapatla",
+    "Chittoor",
+    "Dr. B.R. Ambedkar Konaseema",
+    "East Godavari",
+    "Eluru",
+    "Guntur",
+    "Kakinada",
+    "Krishna",
+    "Kurnool",
+    "Nandyal",
+    "NTR",
+    "Palnadu",
+    "Parvathipuram Manyam",
+    "Prakasam",
+    "Sri Potti Sriramulu Nellore",
+    "Sri Sathya Sai",
+    "Srikakulam",
+    "Tirupati",
+    "Visakhapatnam",
+    "Vizianagaram",
+    "West Godavari",
+    "YSR Kadapa",
+]
+
 MUNICIPALITIES = [
     "Bhimavaram",
     "Tadepalligudem",
