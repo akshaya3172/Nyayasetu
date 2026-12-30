@@ -5,9 +5,16 @@ Only adds missing columns via ALTER TABLE and inserts missing West Godavari
 government health facilities into authorized_hospitals (target: 45 facilities).
 """
 from sqlalchemy import text
-from app.data.west_godavari import AUTHORIZED_HOSPITALS
+from app.data.west_godavari import AUTHORIZED_HOSPITALS, DISTRICT_NAME, STATE_NAME, WEST_GODAVARI_MANDALS
 from app.database.session import Base, SessionLocal, engine
-from app.models import AuthorizedHospital, Family, FamilyMember, MedicalCondition, SyntheticMedicalCertificate
+from app.models import (
+    AuthorizedHospital,
+    Family,
+    FamilyMember,
+    MedicalCondition,
+    SyntheticMedicalCertificate,
+    WestGodavariLocation,
+)
 from app.services.budget_sync import sync_budget_totals
 
 
@@ -55,6 +62,36 @@ def run_migrations():
 
     db = SessionLocal()
     try:
+        # 0. Idempotently ensure all 20 verified West Godavari mandals exist
+        mandals_inserted = 0
+        for m in WEST_GODAVARI_MANDALS:
+            existing_loc = (
+                db.query(WestGodavariLocation)
+                .filter(WestGodavariLocation.mandal == m["mandal"])
+                .first()
+            )
+            if existing_loc:
+                if not existing_loc.villages:
+                    existing_loc.villages = list(m["villages"])
+                if not existing_loc.pincode:
+                    existing_loc.pincode = m["pincode"]
+                if not existing_loc.revenue_division:
+                    existing_loc.revenue_division = m["revenue_division"]
+            else:
+                db.add(
+                    WestGodavariLocation(
+                        state=STATE_NAME,
+                        district=DISTRICT_NAME,
+                        revenue_division=m["revenue_division"],
+                        mandal=m["mandal"],
+                        urban_body=m.get("urban_body"),
+                        pincode=m["pincode"],
+                        villages=list(m["villages"]),
+                    )
+                )
+                mandals_inserted += 1
+        db.commit()
+
         # Upsert/enrich all 45 West Godavari government health facilities
         inserted = 0
         updated = 0
@@ -191,10 +228,12 @@ def run_migrations():
         db.commit()
         budget_snap = sync_budget_totals(db, "West Godavari")
         db.commit()
+        total_mandals = db.query(WestGodavariLocation).count()
         total_hosp = db.query(AuthorizedHospital).count()
         total_demo_certs = db.query(SyntheticMedicalCertificate).count()
         print(
-            f"[migrate] Complete: hospitals={total_hosp} (+{inserted} inserted, {updated} enriched), "
+            f"[migrate] Complete: mandals={total_mandals} (+{mandals_inserted} inserted), "
+            f"hospitals={total_hosp} (+{inserted} inserted, {updated} enriched), "
             f"synthetic_medical_certificates={total_demo_certs} (+{demo_inserted} inserted), "
             f"budget_sync=committed INR {budget_snap['district_committed_budget']:,.0f} / {budget_snap['district_total_budget']:,.0f}, "
             f"medical backfills: hospital_id={backfilled_hosp}, family_member_id={backfilled_mem}"
